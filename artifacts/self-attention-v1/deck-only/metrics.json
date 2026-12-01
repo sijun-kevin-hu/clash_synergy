@@ -1,0 +1,96 @@
+{
+  "model_type": "interaction",
+  "attention_mode": "self",
+  "side_swap": true,
+  "full_attention_parameter_target": null,
+  "training_settings": {
+    "input": "data/processed/combined/matches.jsonl",
+    "output_dir": "artifacts/self-attention-v1",
+    "features": "deck-only",
+    "evaluate_test": false,
+    "attention": "self",
+    "attention_heads": 4,
+    "attention_layers": 1,
+    "ff_hidden": 128,
+    "match_full_parameters": false,
+    "side_swap": true,
+    "embed_dim": 32,
+    "encoder_hidden": 64,
+    "encoder_out": 64,
+    "mlp_hidden": 64,
+    "dropout": 0.1,
+    "epochs": 80,
+    "patience": 8,
+    "batch_size": 1024,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0,
+    "threads": 4,
+    "ui": "auto",
+    "seed": 42
+  },
+  "converged": true,
+  "stopped_by": "early_stopping",
+  "feature_mode": "deck-only",
+  "parameter_count": 52097,
+  "architecture": {
+    "vocab_size": 124,
+    "embed_dim": 32,
+    "encoder_hidden": 64,
+    "encoder_out": 64,
+    "mlp_hidden": 64,
+    "player_stat_dim": 0,
+    "dropout": 0.1,
+    "attention_heads": 4,
+    "ff_hidden": 128,
+    "attention_layers": 1,
+    "attention_mode": "self"
+  },
+  "best_epoch_1_based": 16,
+  "epochs_ran": 24,
+  "best_validation_loss": 0.6121376406375889,
+  "split_counts": {
+    "train": 413604,
+    "validation": 51702
+  },
+  "unread_test_rows": 51701,
+  "training": {
+    "accuracy": 0.6798024197058056,
+    "roc_auc": 0.7476531230336654,
+    "log_loss": 0.5931463241577148,
+    "brier_score": 0.2039809674024582
+  },
+  "validation": {
+    "accuracy": 0.6608448415922015,
+    "roc_auc": 0.7223607709194672,
+    "log_loss": 0.6121376156806946,
+    "brier_score": 0.21232350170612335
+  },
+  "constant_probability_validation": {
+    "accuracy": 0.5002320993385169,
+    "roc_auc": 0.5,
+    "log_loss": 0.6931471403551936,
+    "brier_score": 0.24999997989762426
+  },
+  "history_policy": "Strictly earlier observed matches from matches.jsonl; histories are not recomputed.",
+  "player_stat_semantics": "Excluded.",
+  "input": "/Users/kevinhu/Programming/clash_synergy/data/processed/combined/matches.jsonl",
+  "input_sha256": "9ddd2c4202440a197782e7a4da27c4ac8eae9be50339f3a0cca91fe6ee7d67f5",
+  "versions": {
+    "torch": "2.15.0",
+    "sklearn": "1.9.1",
+    "numpy": "2.5.4"
+  },
+  "device": "cpu",
+  "elapsed_seconds": 348.11346133297775,
+  "include_optional": false,
+  "source_sha256": {
+    "models/augmentation.py": "0e0088d8e02a42e8dd85c897864b7ba00acd2a4a53ab2fccc6784d9f2f870326",
+    "models/independent_deck.py": "920057391683c45927361e687251c7a713cd80b7c294687aeeba217e9b2f05ab",
+    "models/interaction_deck.py": "528561f5437eda21e7444596b2cdb3263d9247e9352a5379483ae1eb002208d6",
+    "models/predict_independent_deck.py": "05b015a9495e19e55f6f170230c8c781cc640f2cfe4edeaadfad3245299536b8",
+    "models/predict_xgboost.py": "575364eb7191b89d89d7494ad80cebae5751f3729d64e51bf2b333259b74b9cc",
+    "models/train_independent_deck.py": "3aa4d1dc61ac6a5ab2f1aebddb9984763bb40c52ef6782d993e3957b38bc5477",
+    "models/train_xgboost.py": "a71eab61b3c94f84e31bdd52ba7f9508a8a31b4e2f2113a951f5efd0c4fc1fad",
+    "models/training_dashboard.py": "2faf16714a79f00ac03d3e338484307d051aa3ebd4627b851fb375295ff14d75"
+  }
+}
