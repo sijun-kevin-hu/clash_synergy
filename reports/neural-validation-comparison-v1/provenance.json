@@ -1,0 +1,10 @@
+{
+  "title": "Recorded experiments",
+  "split": "validation",
+  "sources": [
+    "/Users/kevinhu/Programming/clash_synergy/artifacts/matched-independent-v1",
+    "/Users/kevinhu/Programming/clash_synergy/artifacts/self-attention-v1",
+    "/Users/kevinhu/Programming/clash_synergy/artifacts/cross-attention-v1",
+    "/Users/kevinhu/Programming/clash_synergy/artifacts/full-attention-v1"
+  ]
+}
