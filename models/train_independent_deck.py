@@ -1,4 +1,4 @@
-"""Train the independent-deck neural baseline from preprocessing's matches.jsonl.
+"""Train independent, self-, cross-, or full-attention decks from matches.jsonl.
 
 Run from the repository root:
     python models/train_independent_deck.py --features deck-only
@@ -12,12 +12,15 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import random
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
 import sklearn
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
 import torch
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
 from torch import nn
@@ -27,7 +30,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from models.independent_deck import IndependentDeckNet, count_parameters
+from models.independent_deck import count_parameters
+from models.interaction_deck import MODES, build_model, match_independent_capacity
+from models.augmentation import swap_sides
+from models.training_dashboard import TrainingDashboard
 
 CONTINUOUS_STATS = (
     "p1_starting_trophies",
@@ -71,6 +77,8 @@ def deck_arrays(side, name):
         if max_level <= 0:
             raise ValueError(f"{name} maxLevel must be positive.")
         levels[index] = finite_number(card["level"], f"{name} level") / max_level
+    if len(set(card_ids.tolist())) != 8 or (card_ids <= 0).any() or (levels <= 0).any():
+        raise ValueError(f'{name} requires eight distinct positive card IDs and positive levels.')
     return card_ids, levels
 
 
@@ -170,7 +178,7 @@ def transform_player_stats(stats, transform):
     return transformed
 
 
-def load_matches(path, feature_mode, include_test):
+def load_matches(path, feature_mode, include_test, progress=None):
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(
@@ -180,14 +188,27 @@ def load_matches(path, feature_mode, include_test):
     card_rows, level_rows, labels, splits = [], [], [], []
     stat_rows = []
     unread_test = 0
+    previous_split = -1
+    previous_time = None
     with path.open(encoding="utf-8") as handle:
         for line_number, line in enumerate(handle, 1):
             if not line.strip():
                 continue
             if line_number % 100_000 == 0:
-                print(f"  read {line_number:,} lines", flush=True)
+                if progress is None:
+                    print(f"  read {line_number:,} lines", flush=True)
+                else:
+                    progress(line_number)
             try:
                 match = json.loads(line)
+                code = SPLIT_CODE.get(match.get('split'))
+                if code is None or code < previous_split:
+                    raise ValueError('Split assignments must occur in chronological train/validation/test order.')
+                time = match.get('battle_time')
+                if time is not None and previous_time is not None:
+                    if time < previous_time or (time == previous_time and code != previous_split):
+                        raise ValueError('Timestamps must be chronological; equal-time matches must share a split.')
+                previous_split, previous_time = code, time
                 if match.get("split") == "test" and not include_test:
                     unread_test += 1
                     continue
@@ -254,6 +275,7 @@ def set_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+    torch.use_deterministic_algorithms(True)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
@@ -275,15 +297,23 @@ def make_loader(data, code, batch_size, shuffle, seed):
     )
 
 
-def run_epoch(model, loader, criterion, device, optimizer=None):
+def run_epoch(model, loader, criterion, device, optimizer=None, side_swap=False, stat_transform=None, progress=None):
     training = optimizer is not None
     model.train(training)
     total = 0.0
     count = 0
-    for batch in loader:
+    for batch_number, batch in enumerate(loader, 1):
         batch = [tensor.to(device) for tensor in batch]
         stats = batch[3] if len(batch) == 4 else None
         card_ids, levels, labels = batch[:3]
+        if training and side_swap:
+            swapped = swap_sides(card_ids, levels, labels, stats, stat_transform)
+            mask = torch.rand(labels.shape[0], device=device) < 0.5
+            card_ids = torch.where(mask[:, None, None], swapped[0], card_ids)
+            levels = torch.where(mask[:, None, None], swapped[1], levels)
+            labels = torch.where(mask, swapped[2], labels)
+            if stats is not None:
+                stats = torch.where(mask[:, None], swapped[3], stats)
         if training:
             optimizer.zero_grad(set_to_none=True)
         loss = criterion(model(card_ids, levels, stats), labels)
@@ -292,19 +322,23 @@ def run_epoch(model, loader, criterion, device, optimizer=None):
             optimizer.step()
         total += loss.item() * labels.shape[0]
         count += int(labels.shape[0])
+        if progress is not None:
+            progress(batch_number, len(loader), total / count)
     return total / count
 
 
 @torch.no_grad()
-def predict_probabilities(model, loader, device):
+def predict_probabilities(model, loader, device, progress=None):
     model.eval()
     labels, probabilities = [], []
-    for batch in loader:
+    for batch_number, batch in enumerate(loader, 1):
         batch = [tensor.to(device) for tensor in batch]
         stats = batch[3] if len(batch) == 4 else None
         logits = model(batch[0], batch[1], stats)
         labels.append(batch[2].cpu().numpy())
         probabilities.append(torch.sigmoid(logits).cpu().numpy())
+        if progress is not None:
+            progress(batch_number, len(loader), None)
     return np.concatenate(labels), np.concatenate(probabilities)
 
 
@@ -313,14 +347,32 @@ def cpu_state(model):
 
 
 def train(args):
+    ui = TrainingDashboard(args.epochs, args.patience, getattr(args, 'ui', 'auto'))
+    with ui:
+        report = _train(args, ui)
+    output = Path(args.output_dir) / args.features
+    if ui.enabled:
+        ui.summary(report, output)
+    else:
+        print(json.dumps({key: report[key] for key in ('training', 'validation', 'test') if key in report}, indent=2))
+        print(f"COMPLETE: saved model, config, metrics and learning curve to {output.resolve()}", flush=True)
+    return report
+
+
+def _train(args, ui):
+    started = time.monotonic()
     set_seed(args.seed)
     if args.threads > 0:
         torch.set_num_threads(args.threads)
-    print(f"Loading {args.input} ...", flush=True)
-    data = load_matches(args.input, args.features, args.evaluate_test)
+    if not ui.enabled:
+        print(f"Loading {args.input} ...", flush=True)
+    output = Path(args.output_dir) / args.features
+    if output.exists() and any(output.iterdir()):
+        raise ValueError(f'Output directory is not empty: {output}. Use a new experiment path.')
+    data = load_matches(args.input, args.features, args.evaluate_test, ui.loading if ui.enabled else None)
     device = select_device()
     player_stat_dim = 0 if data["player_stats"] is None else data["player_stats"].shape[1]
-    model = IndependentDeckNet(
+    architecture = dict(
         vocab_size=len(data["vocab"]) + 1,
         embed_dim=args.embed_dim,
         encoder_hidden=args.encoder_hidden,
@@ -328,15 +380,27 @@ def train(args):
         mlp_hidden=args.mlp_hidden,
         player_stat_dim=player_stat_dim,
         dropout=args.dropout,
-    ).to(device)
+    )
+    mode = getattr(args, 'attention', 'independent')
+    attention = dict(attention_heads=getattr(args, 'attention_heads', 4),
+                     ff_hidden=getattr(args, 'ff_hidden', 128),
+                     attention_layers=getattr(args, 'attention_layers', 1))
+    target_count = None
+    if getattr(args, 'match_full_parameters', False):
+        if mode != 'independent':
+            raise ValueError('--match-full-parameters applies only to independent mode.')
+        architecture, target_count = match_independent_capacity(architecture, attention)
+    model_type = 'independent' if mode == 'independent' else 'interaction'
+    if model_type == 'interaction':
+        architecture.update(attention, attention_mode=mode)
+    model = build_model(architecture, model_type).to(device)
     parameter_count = count_parameters(model)
     train_count = int((data["split"] == 0).sum())
     val_count = int((data["split"] == 1).sum())
-    print(
-        f"Train={train_count:,}; validation={val_count:,}; cards={len(data['vocab'])}; "
-        f"parameters={parameter_count:,}; device={device}",
-        flush=True,
-    )
+    ui.context = (f"{mode} | {args.features} | {parameter_count:,} parameters | {device} | "
+                  f"{train_count:,} train / {val_count:,} validation | seed {args.seed}")
+    if not ui.enabled:
+        print(ui.context, flush=True)
     criterion = nn.BCEWithLogitsLoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
     train_loader = make_loader(data, 0, args.batch_size, True, args.seed)
@@ -347,10 +411,16 @@ def train(args):
     best_state = None
     curve = []
     for epoch in range(1, args.epochs + 1):
-        train_loss = run_epoch(model, train_loader, criterion, device, optimizer)
-        val_loss = run_epoch(model, val_loader, criterion, device)
+        ui.start_phase('Training', epoch)
+        train_loss = run_epoch(model, train_loader, criterion, device, optimizer,
+                               getattr(args, 'side_swap', True), data['player_stat_transform'],
+                               ui.update_batch if ui.enabled else None)
+        ui.start_phase('Validation')
+        with torch.no_grad():
+            val_loss = run_epoch(model, val_loader, criterion, device, progress=ui.update_batch if ui.enabled else None)
         curve.append({"epoch": epoch, "train_loss": train_loss, "validation_loss": val_loss})
-        print(f"epoch {epoch}: train_loss={train_loss:.4f} validation_loss={val_loss:.4f}", flush=True)
+        if not ui.enabled:
+            print(f"epoch {epoch}: train_loss={train_loss:.4f} validation_loss={val_loss:.4f}", flush=True)
         if val_loss < best_loss:
             best_loss = val_loss
             best_epoch = epoch
@@ -358,31 +428,31 @@ def train(args):
             best_state = cpu_state(model)
         else:
             stale += 1
-            if stale >= args.patience:
+            if stale >= args.patience and not ui.enabled:
                 print(f"Early stopping at epoch {epoch}. Best validation loss was epoch {best_epoch}.", flush=True)
-                break
+        ui.epoch_done(epoch, train_loss, val_loss, best_epoch, best_loss, stale)
+        if stale >= args.patience:
+            break
     model.load_state_dict(best_state)
     model.to(device)
 
     def score(code):
+        ui.start_phase('Evaluating ' + {0: 'training', 1: 'validation', 2: 'test'}[code])
         observed, probabilities = predict_probabilities(
             model, make_loader(data, code, args.batch_size, False, args.seed), device,
+            ui.update_batch if ui.enabled else None,
         )
         return classification_metrics(observed, probabilities), observed
 
     train_metrics, train_labels = score(0)
     val_metrics, val_labels = score(1)
     prior = float(train_labels.mean())
-    architecture = {
-        "vocab_size": len(data["vocab"]) + 1,
-        "embed_dim": args.embed_dim,
-        "encoder_hidden": args.encoder_hidden,
-        "encoder_out": args.encoder_out,
-        "mlp_hidden": args.mlp_hidden,
-        "dropout": args.dropout,
-        "player_stat_dim": player_stat_dim,
-    }
     config = {
+        "model_type": model_type,
+        "attention_mode": mode,
+        "side_swap": getattr(args, 'side_swap', True),
+        "full_attention_parameter_target": target_count,
+        "include_optional": False,
         "feature_mode": args.features,
         "architecture": architecture,
         "parameter_count": parameter_count,
@@ -394,6 +464,13 @@ def train(args):
         "unknown_card_policy": "Card IDs absent from the training split use embedding index 0.",
     }
     report = {
+        "model_type": model_type,
+        "attention_mode": mode,
+        "side_swap": getattr(args, 'side_swap', True),
+        "full_attention_parameter_target": target_count,
+        "training_settings": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+        "converged": stale >= args.patience,
+        "stopped_by": "early_stopping" if stale >= args.patience else "epoch_limit",
         "feature_mode": args.features,
         "parameter_count": parameter_count,
         "architecture": architecture,
@@ -423,20 +500,21 @@ def train(args):
             "numpy": np.__version__,
         },
         "device": str(device),
+        "elapsed_seconds": time.monotonic() - started,
+        "include_optional": False,
+        "source_sha256": {str(path.relative_to(ROOT)): digest(path) for path in sorted((ROOT / 'models').glob('*.py'))},
     }
     if args.evaluate_test:
         test_count = int((data["split"] == 2).sum())
         report["split_counts"]["test"] = test_count
         report["test"], _ = score(2)
+    ui.start_phase('Saving checkpoint and metrics')
     output = Path(args.output_dir) / args.features
     output.mkdir(parents=True, exist_ok=True)
     torch.save(cpu_state(model), output / "model.pt")
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     (output / "metrics.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     (output / "learning_curve.json").write_text(json.dumps(curve, indent=2) + "\n")
-    shown = {key: report[key] for key in ("training", "validation", "test") if key in report}
-    print(json.dumps(shown, indent=2))
-    print(f"COMPLETE: saved model, config, metrics and learning curve to {output.resolve()}", flush=True)
     return report
 
 
@@ -446,6 +524,12 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/independent_deck_nn"))
     parser.add_argument("--features", choices=["deck-only", "with-player-stats"], default="deck-only")
     parser.add_argument("--evaluate-test", action="store_true", help="Score the test split after settings are fixed.")
+    parser.add_argument('--attention', choices=MODES, default='independent')
+    parser.add_argument('--attention-heads', type=int, default=4)
+    parser.add_argument('--attention-layers', type=int, default=1)
+    parser.add_argument('--ff-hidden', type=int, default=128)
+    parser.add_argument('--match-full-parameters', action='store_true')
+    parser.add_argument('--side-swap', action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--embed-dim", type=int, default=32)
     parser.add_argument("--encoder-hidden", type=int, default=64)
     parser.add_argument("--encoder-out", type=int, default=64)
@@ -457,6 +541,7 @@ def main():
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--ui", choices=["auto", "plain"], default="auto", help="Live Rich dashboard in a terminal; plain logs when redirected.")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     sizes = (args.embed_dim, args.encoder_hidden, args.encoder_out, args.mlp_hidden, args.epochs, args.patience, args.batch_size, args.threads)

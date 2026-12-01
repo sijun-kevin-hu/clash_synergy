@@ -44,11 +44,17 @@ class IndependentDeckNet(nn.Module):
             nn.Linear(mlp_hidden, 1),
         )
 
-    def encode_deck(self, card_ids, levels):
+    def encode_cards(self, card_ids, levels):
         """Encode one deck. card_ids and levels both have shape (batch, 8)."""
         embedded = self.embedding(card_ids)
         cards = torch.cat([embedded, levels.unsqueeze(-1)], dim=-1)
-        return self.card_encoder(cards).mean(dim=1)
+        return self.card_encoder(cards)
+
+    def encode_deck(self, card_ids, levels):
+        return self.encode_cards(card_ids, levels).mean(dim=1)
+
+    def encode_decks(self, card_ids, levels):
+        return [self.encode_deck(card_ids[:, side], levels[:, side]) for side in (0, 1)]
 
     def forward(self, card_ids, levels, player_stats=None):
         """Return one logit per match, the log-odds that Player 1 wins.
@@ -63,11 +69,11 @@ class IndependentDeckNet(nn.Module):
         if self.player_stat_dim == 0:
             if player_stats is not None:
                 raise ValueError("deck-only model does not accept player statistics.")
-        elif player_stats is None or player_stats.shape[-1] != self.player_stat_dim:
+        elif player_stats is None or player_stats.shape != (card_ids.shape[0], self.player_stat_dim):
             raise ValueError(
                 f"with-player-stats model expects player_stats with last dimension {self.player_stat_dim}."
             )
-        decks = [self.encode_deck(card_ids[:, side], levels[:, side]) for side in (0, 1)]
+        decks = self.encode_decks(card_ids, levels)
         features = torch.cat(decks, dim=-1) if player_stats is None else torch.cat([*decks, player_stats], dim=-1)
         return self.mlp(features).squeeze(-1)
 

@@ -138,7 +138,11 @@ def main():
     )
     print('Training (validation log loss printed every 25 rounds) ...', flush=True)
     model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=25)
+    rounds_ran = len(model.evals_result()['validation_0']['logloss'])
     report = {
+        'parameter_count': None,  # Tree ensembles have no neural trainable parameter count.
+        'rounds_ran': rounds_ran,
+        'stopped_by': 'early_stopping' if rounds_ran < args.n_estimators else 'round_limit',
         'feature_mode': args.features, 'include_optional': args.include_optional,
         'feature_count': len(features), 'dropped_unseen_card_columns': dropped,
         'unknown_card_policy': 'Ignore card/support IDs absent from training; never add columns at prediction time.',

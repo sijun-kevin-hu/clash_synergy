@@ -310,3 +310,93 @@ RoyaleAPI card metadata, rarity/mode catalogs and combat stats are stored in
 source URLs and checksums. The latest upstream commit available at download was
 October 18, 2023; these files are **not verified current** for November 2026
 battles. They are reference data and are not automatically added to model inputs.
+
+## Configurable interaction models (November 30, 2026)
+
+The existing neural trainer and inference CLI now support independent decks,
+within-deck self-attention (`self`), opposing-deck cross-attention (`cross`),
+and both (`full`). Attention uses shared weights for both sides, residual
+connections, layer normalization and token-wise feed-forward layers. Both cross
+updates read the same previous states. Mean pooling makes predictions invariant
+to card order; there are no positional encodings. Evolution and tower inputs
+remain excluded consistently with the default baselines. All training cards are
+retained; cards unseen in training use the existing unknown token.
+
+```bash
+# Pick a new output directory for each run; neural outputs cannot be overwritten.
+python models/train_independent_deck.py --attention full \
+  --features with-player-stats --epochs 80 --patience 8 \
+  --output-dir artifacts/attention-full/seed-42
+
+# A real wider prediction head matches the full model's capacity within 10%.
+python models/train_independent_deck.py --attention independent \
+  --match-full-parameters --features with-player-stats --epochs 80 --patience 8 \
+  --output-dir artifacts/independent-matched/seed-42
+
+# The same inference command detects the architecture from config.json.
+python models/predict_independent_deck.py \
+  --model-dir artifacts/attention-full/seed-42/with-player-stats --split validation
+```
+
+Side-swap augmentation is enabled for every newly trained neural configuration:
+50% of training examples swap decks, levels, all player statistics and missingness
+flags, and complement the label. Statistics are swapped in raw units and then
+normalized/imputed for their new side. Validation/inference do not augment.
+Use `--no-side-swap` for a controlled ablation. Augmentation does not enforce
+exact complementary predictions when the sides are reversed.
+
+```bash
+# Print the experiment matrix before spending compute. --execute launches it.
+python experiments/run_ablations.py --output-dir artifacts/final-ablation-v1 \
+  --include-xgboost --seeds 42
+
+# Prefer multiple seeds if time permits; use a fresh output directory.
+python experiments/run_ablations.py --output-dir artifacts/final-ablation-v1 \
+  --include-xgboost --seeds 42 43 44 --execute
+
+# Export recorded accuracy, ROC-AUC, BCE (= log_loss), Brier, parameters and plots.
+python experiments/summarize.py artifacts/final-ablation-v1 \
+  --output-dir reports/final-ablation-validation
+```
+
+The matrix uses the same 80-epoch limit, patience 8 and side swapping for all four
+neural modes in both feature settings. The independent mode is capacity matched.
+Self-only and cross-only have fewer parameters than the full model; retain their
+counts in comparisons. XGBoost uses its existing settings with up to 5,000 rounds
+and patience 100. A run that reaches its limit still needs a convergence check;
+do not call it sufficiently trained just because it completed. XGBoost's neural
+parameter count is not applicable (null).
+
+Every run preserves the frozen split assignments, fits vocabulary/imputation/
+normalization on training only, selects the best checkpoint by validation BCE,
+and records input/source hashes, versions, seed, settings and stopping reason.
+The runner records a paired CSV/JSONL input manifest. It never evaluates test.
+After settings are frozen, the existing saved-model inference commands can score
+`--split test` without retraining. Keep those predictions and metrics as the final
+evaluation; do not tune against them. Histories still roll forward using strictly
+earlier observed matches during validation/test.
+
+Reproduce the small pipeline check (not a performance experiment):
+
+```bash
+python experiments/make_smoke_data.py --output-dir work/smoke-data
+python experiments/run_ablations.py --input work/smoke-data/matches.jsonl \
+  --output-dir artifacts/smoke-check --epochs 3 --patience 3 --threads 1 \
+  --batch-size 256 --execute
+python experiments/summarize.py artifacts/smoke-check \
+  --output-dir reports/smoke-check --title 'Smoke test only'
+OMP_NUM_THREADS=1 python -m unittest discover -s tests -v
+```
+
+The smoke sampler keeps the original splits and verifies that all training cards
+are represented. The OpenMP environment setting avoids a native-library crash
+observed when this Mac loads PyTorch and XGBoost in the same test process; their
+training/inference CLIs run in separate processes.
+
+Neural training now uses the same cyan/magenta Rich terminal styling as collection
+and evaluation: live epoch/batch progress, running BCE, best validation BCE,
+patience, recent epoch losses, elapsed time, and a final train/validation metrics
+table. It starts automatically in a terminal (`--ui auto`, the default). Use
+`--ui plain` to disable it; redirected logs automatically remain plain. Training
+restores the terminal on interruption. Saved-model evaluation keeps its existing
+Rich metrics and confusion-matrix panel.

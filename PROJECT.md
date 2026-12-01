@@ -149,3 +149,46 @@ Inference defaults now run full validation evaluation with the saved deck-only
 model, display Rich metrics, and save numbered predictions/validation-report.csv
 outputs without requiring flags. Optional --split all and --no-evaluate support
 unlabeled custom inputs.
+
+## November 30, 2026 audit and attention implementation
+
+This section supersedes older statements that the neural baseline is only planned.
+Confirmed GitHub main is `a5764d2`; the original local main was two commits behind.
+Both committed independent-deck checkpoints load successfully: 18,625 parameters
+and validation accuracy/AUC/BCE/Brier 0.648118/0.706176/0.627022/0.218232
+(deck-only), and 19,201 parameters with 0.660516/0.721553/0.613739/0.212766
+(player stats). Both ran 20 epochs; deck-only's best epoch was 20 and stats' was
+19. Neither establishes convergence. The player-statistics XGBoost checkpoint
+reached round 999 of 1,000 and reports 0.650052/0.706109/0.626427/0.218313.
+Deck-only XGBoost also reached its 1,000-round limit (best iteration 999;
+saved best validation BCE 0.638875), but has no metrics or learning curve file.
+
+Implemented all four neural modes in the existing trainer and checkpoint loader,
+shared side-swap augmentation, train-only preprocessing, chronological input
+validation, capacity matching, artifact overwrite protection, experiment command
+matrix, reproducible smoke sampling, metrics exports and learning/comparison plots.
+With 123 training cards, full attention has 85,569/86,145 parameters (deck/stats);
+matched independent has 85,575/86,199. Self-only/cross-only have 52,097/52,673.
+Old checkpoints remain compatible. No raw data, collection state, credentials,
+original split assignment or existing model artifacts were changed.
+
+Verification: all configurations train and reload on synthetic data; all eight
+real-data smoke experiments completed 3 epochs using 4,096 training and 1,024
+validation examples retaining all 123 training cards. A repeated seed-42
+full-attention stats run produced identical tensors and learning curves. Smoke
+scores are pipeline checks, not full-dataset comparisons. Test remains unevaluated.
+Parent matches.jsonl SHA256:
+`9ddd2c4202440a197782e7a4da27c4ac8eae9be50339f3a0cca91fe6ee7d67f5`.
+
+Remaining: execute the full-data experiment matrix, inspect convergence and
+extend budget-limited baseline runs if needed, compare validation metrics across
+seeds, freeze choices, then evaluate test once using saved models. No full-data
+attention or newly capacity-matched baseline results are claimed yet.
+
+Neural training terminal UI: added an automatic Rich dashboard matching the
+existing cyan/magenta collection/evaluation styling. Shows epoch/batch progress,
+running BCE, validation selection/patience, recent losses and final metric tables.
+`--ui plain` and redirected streams preserve plain logs. Training/inference
+commands continue to use the same checkpoints and feature configuration.
+Verified 31 tests, a real-data training/evaluation smoke run, live pseudo-terminal
+rendering/restoration, and identical checkpoint tensors with UI enabled/disabled.

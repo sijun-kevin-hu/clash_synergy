@@ -47,7 +47,7 @@ def side(card_ids, trophy=6000, games=4, win_rate=0.5):
 def match(split, label, p1_ids, p2_ids, p1_win_rate=0.5, p2_win_rate=0.25):
     return {
         "match_id": f"{split}-{label}",
-        "battle_time": "2026-01-01T00:00:00+00:00",
+        "battle_time": {"train": "2026-01-01T00:00:00+00:00", "validation": "2026-01-02T00:00:00+00:00", "test": "2026-01-03T00:00:00+00:00"}[split],
         "split": split,
         "label": label,
         "p1": side(p1_ids, 6400, 5, p1_win_rate),
@@ -68,7 +68,7 @@ def tiny_dataset():
             p2 = list(range(9, 17)) if label else list(range(1, 9))
             rows.append(match(split, label, p1, p2, None if index == 0 else 0.4, 0.6))
     rows.append(match("validation", 1, [999, *range(2, 9)], list(range(9, 17))))
-    return rows
+    return sorted(rows, key=lambda row: row["battle_time"])
 
 
 class IndependentDeckTests(unittest.TestCase):

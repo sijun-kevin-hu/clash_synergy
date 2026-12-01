@@ -1,4 +1,4 @@
-"""Run saved independent-deck inference on matches.jsonl rows.
+"""Run saved neural inference (independent or attention) on matches.jsonl rows.
 
 Does not train. Loads model.pt and config.json, then returns P(Player 1 wins).
 Card ids and player-stat normalization come from that checkpoint, not from the
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from models.independent_deck import IndependentDeckNet
+from models.interaction_deck import build_model
 from models.train_independent_deck import deck_arrays, raw_player_stats, transform_player_stats
 
 
@@ -112,7 +112,7 @@ def load_checkpoint(model_dir, device):
     architecture = config.get('architecture')
     if not isinstance(architecture, dict) or 'player_stat_dim' not in architecture:
         raise ValueError('config.json is missing the saved architecture.')
-    model = IndependentDeckNet(**architecture)
+    model = build_model(architecture, config.get('model_type', 'independent'))
     state = torch.load(weights_path, map_location=device, weights_only=True)
     model.load_state_dict(state)
     model.to(device)
